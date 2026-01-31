@@ -1,4 +1,4 @@
-package com.example.switchphotodownloader.wifi
+package com.example.switchphotodownloader.data
 
 import android.Manifest
 import android.content.Context
@@ -7,36 +7,34 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
-import android.net.wifi.WifiManager
+import android.net.wifi.WifiManager as AndroidWifiManager
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.switchphotodownloader.domain.WifiManager
+import com.example.switchphotodownloader.util.NetworkConstants
+import com.example.switchphotodownloader.wifi.WifiState
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import javax.inject.Inject
 
-/**
- * Wi-Fi 상태를 관리하고 감지하는 클래스
- */
-class WifiStateManager(private val context: Context) {
+class WifiManagerImpl @Inject constructor(
+    @param:ApplicationContext private val context: Context
+) : WifiManager {
 
-    private val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as WifiManager
+    private val wifiManager = context.getSystemService(Context.WIFI_SERVICE) as AndroidWifiManager
     private val connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
 
-    /**
-     * 현재 Wi-Fi 상태를 반환
-     */
-    fun getCurrentState(): WifiState {
-        // Wi-Fi가 꺼져있는지 확인
+    override fun getCurrentState(): WifiState {
         if (!wifiManager.isWifiEnabled) {
             Log.d(TAG, "WiFi is disabled")
             return WifiState.Disabled
         }
 
-        // 현재 연결된 네트워크 확인
         val activeNetwork = connectivityManager.activeNetwork
         val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
 
-        // Wi-Fi에 연결되어 있는지 확인
         if (capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) != true) {
             Log.d(TAG, "Not connected to WiFi")
             return WifiState.NotConnected
@@ -45,7 +43,6 @@ class WifiStateManager(private val context: Context) {
         val currentSsid = getCurrentSsid()
         Log.d(TAG, "Current SSID: $currentSsid")
 
-        // Switch Wi-Fi인지 확인
         return if (isSwitchNetwork()) {
             Log.d(TAG, "Detected Switch network")
             WifiState.SwitchConnected
@@ -55,11 +52,7 @@ class WifiStateManager(private val context: Context) {
         }
     }
 
-    /**
-     * Wi-Fi 상태 변화를 Flow로 관찰
-     */
-    fun observeWifiState(): Flow<WifiState> = callbackFlow {
-        // 초기 상태 전송
+    override fun observeWifiState(): Flow<WifiState> = callbackFlow {
         trySend(getCurrentState())
 
         val networkCallback = object : ConnectivityManager.NetworkCallback() {
@@ -90,12 +83,8 @@ class WifiStateManager(private val context: Context) {
         }
     }
 
-    /**
-     * 현재 연결된 WiFi의 SSID 가져오기
-     */
     @Suppress("DEPRECATION")
-    fun getCurrentSsid(): String? {
-        // 위치 권한이 필요함
+    override fun getCurrentSsid(): String? {
         if (ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.ACCESS_FINE_LOCATION
@@ -107,24 +96,15 @@ class WifiStateManager(private val context: Context) {
         val wifiInfo = wifiManager.connectionInfo
         val ssid = wifiInfo?.ssid
 
-        // SSID는 따옴표로 감싸져 있을 수 있음
         return ssid?.removeSurrounding("\"")
     }
 
-    /**
-     * Switch 네트워크인지 확인 (SSID가 "switch_"로 시작하는지)
-     */
     private fun isSwitchNetwork(): Boolean {
         val ssid = getCurrentSsid() ?: return false
-
-        // Switch WiFi SSID는 "switch_" 로 시작함 (대소문자 무시)
-        return ssid.lowercase().startsWith("switch_")
+        return ssid.lowercase().startsWith(NetworkConstants.SWITCH_SSID_PREFIX)
     }
 
-    /**
-     * 현재 WiFi 네트워크에 프로세스 바인딩 (수동 연결 시 사용)
-     */
-    fun bindToCurrentWifiNetwork(): Boolean {
+    override fun bindToCurrentWifiNetwork(): Boolean {
         val activeNetwork = connectivityManager.activeNetwork ?: return false
         val capabilities = connectivityManager.getNetworkCapabilities(activeNetwork)
 
@@ -135,10 +115,7 @@ class WifiStateManager(private val context: Context) {
         return false
     }
 
-    /**
-     * Switch 네트워크에 연결 시도
-     */
-    fun connectToSwitch(ssid: String, password: String, onResult: (Boolean) -> Unit) {
+    override fun connectToSwitch(ssid: String, password: String, onResult: (Boolean) -> Unit) {
         Log.d(TAG, "Attempting to connect to Switch WiFi: $ssid")
 
         try {
@@ -155,7 +132,6 @@ class WifiStateManager(private val context: Context) {
             connectivityManager.requestNetwork(request, object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
                     Log.d(TAG, "Network available: $network")
-                    // 이 네트워크를 통해 요청하도록 바인딩
                     connectivityManager.bindProcessToNetwork(network)
                     onResult(true)
                 }
@@ -180,6 +156,6 @@ class WifiStateManager(private val context: Context) {
     }
 
     companion object {
-        private const val TAG = "WifiStateManager"
+        private const val TAG = "WifiManagerImpl"
     }
 }

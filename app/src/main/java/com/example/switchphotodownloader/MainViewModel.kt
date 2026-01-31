@@ -1,23 +1,27 @@
 package com.example.switchphotodownloader
 
-import android.app.Application
 import android.net.Uri
 import android.util.Log
-import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.switchphotodownloader.gallery.PhotoRepository
+import com.example.switchphotodownloader.domain.PhotoDataSource
+import com.example.switchphotodownloader.domain.WifiManager
+import com.example.switchphotodownloader.util.NetworkConstants
+import com.example.switchphotodownloader.util.StorageConstants
 import com.example.switchphotodownloader.wifi.WifiState
-import com.example.switchphotodownloader.wifi.WifiStateManager
+import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import javax.inject.Inject
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
-
-    private val wifiStateManager = WifiStateManager(application)
-    private val photoRepository = PhotoRepository(application)
+@HiltViewModel
+class MainViewModel @Inject constructor(
+    private val wifiManager: WifiManager,
+    private val photoDataSource: PhotoDataSource
+) : ViewModel() {
 
     private val _wifiState = MutableStateFlow<WifiState>(WifiState.NotConnected)
     val wifiState: StateFlow<WifiState> = _wifiState.asStateFlow()
@@ -60,7 +64,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun observeWifiState() {
         viewModelScope.launch {
-            wifiStateManager.observeWifiState().collect { state ->
+            wifiManager.observeWifiState().collect { state ->
                 Log.d(TAG, "WiFi state observed: $state, currentState=${_wifiState.value}, isManuallyConnected=$isManuallyConnectedToSwitch")
 
                 // Connecting 중이면 상태 변경 무시
@@ -99,7 +103,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun loadPhotos() {
         viewModelScope.launch {
-            _photos.value = photoRepository.getDownloadedPhotos()
+            _photos.value = photoDataSource.getDownloadedPhotos()
         }
     }
 
@@ -107,7 +111,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      * Wi-Fi 상태 새로고침
      */
     fun refreshWifiState() {
-        _wifiState.value = wifiStateManager.getCurrentState()
+        _wifiState.value = wifiManager.getCurrentState()
     }
 
     /**
@@ -137,17 +141,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _wifiState.value = WifiState.Connecting
         _message.value = "시스템 다이얼로그에서 '연결'을 눌러주세요"
 
-        wifiStateManager.connectToSwitch(ssid, password) { success ->
+        wifiManager.connectToSwitch(ssid, password) { success ->
             Log.d(TAG, "Connection result: $success")
             if (success) {
                 isManuallyConnectedToSwitch = true
                 _wifiState.value = WifiState.SwitchConnected
                 _message.value = "Switch에 연결되었습니다"
-                // 연결 후 자동으로 이미지 스캔
                 scanForPhotos()
             } else {
                 isManuallyConnectedToSwitch = false
-                _wifiState.value = wifiStateManager.getCurrentState()
+                _wifiState.value = wifiManager.getCurrentState()
                 _message.value = "연결 실패 - 시스템 다이얼로그에서 연결을 눌러주세요"
             }
         }
@@ -166,11 +169,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isScanning.value = true
             _switchImageUrls.value = emptyList()
-            _message.value = "192.168.0.1에서 이미지 검색 중..."
+            _message.value = "${NetworkConstants.SWITCH_BASE_URL}에서 이미지 검색 중..."
 
-            // 수동 연결인 경우 WiFi 네트워크에 바인딩
             if (!isManuallyConnectedToSwitch) {
-                val bound = wifiStateManager.bindToCurrentWifiNetwork()
+                val bound = wifiManager.bindToCurrentWifiNetwork()
                 Log.d(TAG, "Bound to WiFi network: $bound")
                 if (!bound) {
                     Log.w(TAG, "Failed to bind to WiFi network")
@@ -181,15 +183,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 Log.d(TAG, "Starting image scan...")
-                val result = photoRepository.fetchSwitchImageUrlsDebug()
+                val result = photoDataSource.fetchSwitchImageUrlsDebug()
                 val imageUrls = result.first
                 val debugInfo = result.second
                 Log.d(TAG, "Scan complete. Found ${imageUrls.size} images")
 
-                // 최소 3초 대기
                 val elapsed = System.currentTimeMillis() - startTime
-                if (elapsed < 3000) {
-                    delay(3000 - elapsed)
+                if (elapsed < NetworkConstants.MIN_SCAN_DURATION_MS) {
+                    delay(NetworkConstants.MIN_SCAN_DURATION_MS - elapsed)
                 }
 
                 _switchImageUrls.value = imageUrls
@@ -221,8 +222,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             try {
                 imageUrls.forEachIndexed { index, url ->
-                    val fileName = "switch_${System.currentTimeMillis()}_$index.jpg"
-                    photoRepository.downloadAndSavePhoto(url, fileName)
+                    val fileName = "${StorageConstants.IMAGE_FILE_PREFIX}${System.currentTimeMillis()}_$index${StorageConstants.IMAGE_FILE_EXTENSION}"
+                    photoDataSource.downloadAndSavePhoto(url, fileName)
                     _downloadProgress.value = Pair(index + 1, imageUrls.size)
                 }
 
