@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
+import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.InputStream
@@ -15,10 +16,6 @@ import java.net.URL
  * 사진 저장 및 로딩을 담당하는 Repository
  */
 class PhotoRepository(private val context: Context) {
-
-    companion object {
-        const val FOLDER_NAME = "SwitchPhotos"
-    }
 
     /**
      * 다운로드된 사진 목록 가져오기 (최신순)
@@ -110,24 +107,71 @@ class PhotoRepository(private val context: Context) {
      * Switch에서 이미지 목록 가져오기 (index.html 파싱)
      */
     suspend fun fetchSwitchImageUrls(baseUrl: String = "http://192.168.0.1"): List<String> = withContext(Dispatchers.IO) {
-        try {
-            val url = URL("$baseUrl/index.html")
-            val connection = url.openConnection() as HttpURLConnection
-            connection.connectTimeout = 5000
-            connection.readTimeout = 5000
+        fetchSwitchImageUrlsDebug(baseUrl).first
+    }
 
-            val html = connection.inputStream.bufferedReader().readText()
+    /**
+     * Switch에서 이미지 목록 가져오기 (디버그 정보 포함)
+     * Nintendo Switch는 /data.json에서 이미지 목록을 제공
+     */
+    suspend fun fetchSwitchImageUrlsDebug(baseUrl: String = "http://192.168.0.1"): Pair<List<String>, String> = withContext(Dispatchers.IO) {
+        Log.d(TAG, "Fetching Switch images from: $baseUrl")
+
+        try {
+            // Nintendo Switch는 data.json으로 이미지 목록 제공
+            val url = URL("$baseUrl/data.json")
+            Log.d(TAG, "Connecting to: ${url}")
+
+            val connection = url.openConnection() as HttpURLConnection
+            connection.connectTimeout = 10000
+            connection.readTimeout = 10000
+
+            val responseCode = connection.responseCode
+            Log.d(TAG, "Response code: $responseCode")
+
+            if (responseCode != HttpURLConnection.HTTP_OK) {
+                Log.e(TAG, "HTTP error: $responseCode")
+                connection.disconnect()
+                return@withContext Pair(emptyList(), "HTTP $responseCode")
+            }
+
+            val json = connection.inputStream.bufferedReader().readText()
             connection.disconnect()
 
-            // img 태그에서 src 추출
-            val imgPattern = """<img[^>]+src=["']([^"']+)["']""".toRegex()
-            imgPattern.findAll(html).map { matchResult ->
-                val src = matchResult.groupValues[1]
-                if (src.startsWith("http")) src else "$baseUrl/$src"
-            }.toList()
+            Log.d(TAG, "JSON length: ${json.length}")
+            Log.d(TAG, "JSON content (first 500 chars): ${json.take(500)}")
+
+            // JSON에서 FileNames 배열의 파일명 추출
+            // 형식: {"FileNames":["xxx.jpg","yyy.jpg",...]}
+            val fileNamesPattern = """"FileNames"\s*:\s*\[([^\]]+)\]""".toRegex()
+            val fileNamesMatch = fileNamesPattern.find(json)
+
+            val images = if (fileNamesMatch != null) {
+                val fileNamesArray = fileNamesMatch.groupValues[1]
+                // 배열 내 각 파일명 추출
+                val filePattern = """"([^"]+\.(?:jpg|mp4))"""".toRegex(RegexOption.IGNORE_CASE)
+                filePattern.findAll(fileNamesArray).map { matchResult ->
+                    val fileName = matchResult.groupValues[1]
+                    val fullUrl = "$baseUrl/img/$fileName"
+                    Log.d(TAG, "Found image: $fullUrl")
+                    fullUrl
+                }.toList()
+            } else {
+                emptyList()
+            }
+
+            Log.d(TAG, "Total images found: ${images.size}")
+
+            val debugInfo = "JSON ${json.length}자, 이미지 ${images.size}개. 내용: ${json.take(200)}"
+            Pair(images, debugInfo)
         } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
+            Log.e(TAG, "Error fetching Switch images", e)
+            Pair(emptyList(), "에러: ${e.message}")
         }
+    }
+
+    companion object {
+        private const val TAG = "PhotoRepository"
+        const val FOLDER_NAME = "SwitchPhotos"
     }
 }
