@@ -56,6 +56,9 @@ dependencies {
 
     // Shape Morphing
     implementation("androidx.graphics:graphics-shapes:1.0.1")
+
+    // Backdrop Blur
+    implementation(libs.haze)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.junit)
     androidTestImplementation(libs.androidx.espresso.core)

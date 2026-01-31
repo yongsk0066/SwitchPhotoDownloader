@@ -31,6 +31,7 @@ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -122,6 +123,17 @@ fun PhotoGallery(
     // 선택된 사진 (확대 상태)
     var expandedPhoto by remember { mutableStateOf<Uri?>(null) }
 
+    // 닫히는 중인 사진 (애니메이션 완료까지 zIndex 유지용)
+    var closingPhoto by remember { mutableStateOf<Uri?>(null) }
+
+    // 닫힐 때 애니메이션 시간 후 closingPhoto 초기화
+    LaunchedEffect(closingPhoto) {
+        if (closingPhoto != null) {
+            kotlinx.coroutines.delay(400) // 애니메이션 시간
+            closingPhoto = null
+        }
+    }
+
     // 각 사진의 bounds 저장
     val photoBounds = remember { mutableStateMapOf<Uri, Rect>() }
 
@@ -144,21 +156,34 @@ fun PhotoGallery(
         ) {
             // 첫 번째 이미지 (4:5, 세로로 크게)
             item(key = "first_photo") {
-                GalleryImage(
-                    uri = photos[0],
-                    isExpanded = photos[0] == expandedPhoto,
-                    onClick = {
-                        expandedPhoto = if (photos[0] == expandedPhoto) null else photos[0]
-                    },
-                    onBoundsChanged = { bounds ->
-                        photoBounds[photos[0]] = bounds
-                    },
-                    screenWidth = screenWidth,
-                    screenHeight = screenHeight,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .aspectRatio(4f / 5f)
-                )
+                val isFirstExpanded = photos[0] == expandedPhoto
+                val isFirstClosing = photos[0] == closingPhoto
+                Box(
+                    modifier = Modifier.zIndex(if (isFirstExpanded || isFirstClosing) 1f else 0f)
+                ) {
+                    GalleryImage(
+                        uri = photos[0],
+                        isExpanded = isFirstExpanded,
+                        isClosing = isFirstClosing,
+                        onClick = {
+                            if (photos[0] == expandedPhoto) {
+                                closingPhoto = photos[0]
+                                expandedPhoto = null
+                            } else {
+                                expandedPhoto = photos[0]
+                                closingPhoto = null
+                            }
+                        },
+                        onBoundsChanged = { bounds ->
+                            photoBounds[photos[0]] = bounds
+                        },
+                        screenWidth = screenWidth,
+                        screenHeight = screenHeight,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(4f / 5f)
+                    )
+                }
             }
 
             // 나머지 이미지
@@ -167,9 +192,12 @@ fun PhotoGallery(
                 key = { index, rowData -> rowData.photos.firstOrNull()?.toString() ?: index }
             ) { _, rowData ->
                 val (rowPhotos, pattern) = rowData
+                // 이 Row에 확대되거나 닫히는 중인 사진이 있는지 확인
+                val hasExpandedOrClosingPhoto = rowPhotos.any { it == expandedPhoto || it == closingPhoto }
 
                 Row(
                     modifier = Modifier
+                        .zIndex(if (hasExpandedOrClosingPhoto) 1f else 0f)
                         .fillMaxWidth()
                         .aspectRatio(pattern.aspectRatio)
                         .heightIn(max = MAX_ROW_HEIGHT),
@@ -183,8 +211,15 @@ fun PhotoGallery(
                         GalleryImage(
                             uri = photo,
                             isExpanded = photo == expandedPhoto,
+                            isClosing = photo == closingPhoto,
                             onClick = {
-                                expandedPhoto = if (photo == expandedPhoto) null else photo
+                                if (photo == expandedPhoto) {
+                                    closingPhoto = photo
+                                    expandedPhoto = null
+                                } else {
+                                    expandedPhoto = photo
+                                    closingPhoto = null
+                                }
                             },
                             onBoundsChanged = { bounds ->
                                 photoBounds[photo] = bounds
@@ -219,6 +254,7 @@ fun PhotoGallery(
 private fun GalleryImage(
     uri: Uri,
     isExpanded: Boolean,
+    isClosing: Boolean,
     onClick: () -> Unit,
     onBoundsChanged: (Rect) -> Unit,
     screenWidth: Float,
@@ -341,10 +377,38 @@ private fun GalleryImage(
                 onBoundsChanged(bounds)
             }
             .graphicsLayer { clip = false }
-            .zIndex(if (isExpanded) 1f else 0f),
+            .zIndex(if (isExpanded || isClosing) 1f else 0f),
         contentAlignment = Alignment.Center
     ) {
-        // 애니메이션용 Box
+        // 반투명 배경 오버레이 (뷰포트 전체, 이미지 뒤에 렌더링)
+        val bgAlpha by animateFloatAsState(
+            targetValue = if (isExpanded) 1f else 0f,
+            animationSpec = spring(
+                dampingRatio = 0.65f,
+                stiffness = 250f
+            ),
+            label = "bgAlpha"
+        )
+
+        if (hasBounds && (isExpanded || isClosing || bgAlpha > 0.01f)) {
+            // 배경을 화면 중앙에 고정하기 위한 offset
+            val bgOffsetX = (screenWidth / 2) - elementCenter.x
+            val bgOffsetY = (screenHeight / 2) - elementCenter.y
+
+            Box(
+                modifier = Modifier
+                    .requiredSize(
+                        width = with(density) { screenWidth.toDp() },
+                        height = with(density) { screenHeight.toDp() }
+                    )
+                    .offset { IntOffset(bgOffsetX.roundToInt(), bgOffsetY.roundToInt()) }
+                    .graphicsLayer { alpha = bgAlpha }
+                    .background(Color.Black.copy(alpha = 0.6f))
+                    .clickable(onClick = onClick)
+            )
+        }
+
+        // 이미지 Box
         Box(
             modifier = Modifier
                 .then(
