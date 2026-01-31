@@ -1,4 +1,4 @@
-package com.example.switchphotodownloader.gallery
+package com.example.switchphotodownloader.ui.gallery
 
 import android.net.Uri
 import androidx.compose.animation.core.Spring
